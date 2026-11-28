@@ -4,11 +4,13 @@ recomposable = true
 
 [shorturls]
 gh = "github:{path}"
+kra = "gh:kradalby/{path}"
 
 # Every input at any depth with these names shares our pin.
 [all_follow]
 nixpkgs = "nixpkgs"
 flake-utils = "flake-utils"
+go = "go"
 
 [inputs.nixpkgs]
 url = "gh:NixOS/nixpkgs/nixpkgs-unstable"
@@ -16,8 +18,8 @@ url = "gh:NixOS/nixpkgs/nixpkgs-unstable"
 [inputs.flake-utils]
 url = "gh:numtide/flake-utils"
 
-[inputs.flake-checks]
-url = "gh:kradalby/flake-checks"
+[inputs.kranix]
+url = "kra:kranix"
 
 # go.dev's newest release; named `go` so consumers' all_follow can swap it.
 [inputs.go]
