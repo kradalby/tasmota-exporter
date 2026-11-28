@@ -9,36 +9,55 @@
       inherit (inputs) nixpkgs flake-utils flake-checks;
       tasmota-exporterVersion = if (self ? shortRev) then self.shortRev else "dev";
       vendorHash = "sha256-Wx3ZE8E2SsAtIQxTRFnfDJ4NFmEaBAEfgLfl6biUuJA=";
+
+      # The `go` pin (go.dev's newest release) built with nixpkgs' recipe for
+      # its major, so the patches fit; stable's go_latest lags a major.
+      goToolchain = pkgs: rec {
+        go =
+          let
+            major = builtins.replaceStrings [ "." ] [ "_" ] (
+              pkgs.lib.versions.majorMinor inputs._meta.go.version
+            );
+          in
+          (pkgs."go_${major}" or pkgs.go_latest).overrideAttrs {
+            inherit (inputs._meta.go) version;
+            src = inputs.go;
+          };
+        buildGoModule = pkgs.callPackage "${pkgs.path}/pkgs/build-support/go/module.nix" { inherit go; };
+      };
+
+      # Dev tools must match the compiler they work on. Only the Go args each
+      # package takes are swapped; a builder pinned to an older major stays.
+      devTools =
+        final: prev:
+        let
+          tc = goToolchain final;
+          major = builtins.replaceStrings [ "." ] [ "" ] (prev.lib.versions.majorMinor tc.go.version);
+          withGo =
+            pkg:
+            pkg.override (
+              args:
+              builtins.intersectAttrs args {
+                inherit (tc) go buildGoModule;
+                buildGoLatestModule = tc.buildGoModule;
+                "buildGo${major}Module" = tc.buildGoModule;
+              }
+            );
+        in
+        prev.lib.genAttrs [ "gopls" "gotools" "gofumpt" "golangci-lint" ] (n: withGo prev.${n});
     in
     {
-      overlays.default =
-        _: prev:
-        let
-          pkgs = nixpkgs.legacyPackages.${prev.stdenv.hostPlatform.system};
-        in
-        {
-          tasmota-exporter = pkgs.callPackage (
-            { buildGoLatestModule }:
-            buildGoLatestModule {
-              pname = "tasmota-exporter";
-              version = tasmota-exporterVersion;
-              src = pkgs.nix-gitignore.gitignoreSource [ ] ./.;
+      overlays.default = final: _: {
+        tasmota-exporter = (goToolchain final).buildGoModule {
+          pname = "tasmota-exporter";
+          version = tasmota-exporterVersion;
+          src = final.nix-gitignore.gitignoreSource [ ] ./.;
 
-              subPackages = [ "cmd/tasmota-exporter" ];
+          subPackages = [ "cmd/tasmota-exporter" ];
 
-              inherit vendorHash;
-            }
-          ) { };
-
-          # goimports shells out to the `go` command. Built against an older
-          # Go it tries to download the toolchain go.mod asks for, which has no
-          # network in the nix sandbox and fails the formatting check. Build it
-          # with the same Go the repo targets.
-          gotools = prev.gotools.override {
-            buildGoModule = pkgs.buildGoLatestModule;
-            go = pkgs.go_latest;
-          };
+          inherit vendorHash;
         };
+      };
     }
     # eachDefaultSystem still lists x86_64-darwin, which nixpkgs 26.11 dropped:
     # evaluating any output for it throws.
@@ -46,9 +65,13 @@
       system:
       let
         pkgs = import nixpkgs {
-          overlays = [ self.overlays.default ];
+          overlays = [
+            self.overlays.default
+            devTools
+          ];
           inherit system;
         };
+        inherit (goToolchain pkgs) go;
         fc = flake-checks.lib;
         common = {
           inherit pkgs;
@@ -56,7 +79,7 @@
           pname = "tasmota-exporter";
           version = tasmota-exporterVersion;
           inherit vendorHash;
-          goPkg = pkgs.go_latest;
+          goPkg = go;
         };
       in
       {
@@ -64,7 +87,7 @@
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
             git
-            go_latest
+            go
             gopls
             gofumpt
             golangci-lint

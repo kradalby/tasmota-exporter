@@ -18,3 +18,11 @@ url = "gh:numtide/flake-utils"
 
 [inputs.flake-checks]
 url = "gh:kradalby/flake-checks"
+
+# go.dev's newest release; named `go` so consumers' all_follow can swap it.
+[inputs.go]
+url = "https://go.dev/dl/go{version}.src.tar.gz"
+type = "fixed"
+unpack = "tarball"
+tag = "go{version}"
+tags_from = "gh:golang/go"
