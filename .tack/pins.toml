@@ -1,0 +1,20 @@
+[tack]
+type = "flake"
+recomposable = true
+
+[shorturls]
+gh = "github:{path}"
+
+# Every input at any depth with these names shares our pin.
+[all_follow]
+nixpkgs = "nixpkgs"
+flake-utils = "flake-utils"
+
+[inputs.nixpkgs]
+url = "gh:NixOS/nixpkgs/nixpkgs-unstable"
+
+[inputs.flake-utils]
+url = "gh:numtide/flake-utils"
+
+[inputs.flake-checks]
+url = "gh:kradalby/flake-checks"
