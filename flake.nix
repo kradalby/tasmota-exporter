@@ -2,61 +2,39 @@
   description = "tasmota-exporter";
 
   # Inputs are tack pins (.tack/pins.toml); `tack update` moves them.
+  # Placeholders so plain flakes can `follows` them (manic-systems/tack#260).
+  inputs = {
+    empty = {
+      url = "file+https://raw.githubusercontent.com/NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356/nixos/tests/empty-file";
+      flake = false;
+    };
+    nixpkgs.follows = "empty";
+    go.follows = "empty";
+    flake-utils.follows = "empty";
+  };
+
   outputs =
     { self, ... }@args:
     let
-      inputs = (import ./.tack) { overrides = args.tackOverrides or { }; };
-      inherit (inputs) nixpkgs flake-utils flake-checks;
-      tasmota-exporterVersion = if (self ? shortRev) then self.shortRev else "dev";
-      vendorHash = "sha256-Wx3ZE8E2SsAtIQxTRFnfDJ4NFmEaBAEfgLfl6biUuJA=";
-
-      # The `go` pin (go.dev's newest release) built with nixpkgs' recipe for
-      # its major, so the patches fit; stable's go_latest lags a major.
-      goToolchain = pkgs: rec {
-        go =
-          let
-            major = builtins.replaceStrings [ "." ] [ "_" ] (
-              pkgs.lib.versions.majorMinor inputs._meta.go.version
-            );
-          in
-          (pkgs."go_${major}" or pkgs.go_latest).overrideAttrs {
-            inherit (inputs._meta.go) version;
-            src = inputs.go;
-          };
-        buildGoModule = pkgs.callPackage "${pkgs.path}/pkgs/build-support/go/module.nix" { inherit go; };
+      inputs = (import ./.tack) {
+        overrides = args.tackOverrides or { };
+        flakeInputs = args;
       };
-
-      # Dev tools must match the compiler they work on. Only the Go args each
-      # package takes are swapped; a builder pinned to an older major stays.
-      devTools =
-        final: prev:
-        let
-          tc = goToolchain final;
-          major = builtins.replaceStrings [ "." ] [ "" ] (prev.lib.versions.majorMinor tc.go.version);
-          withGo =
-            pkg:
-            pkg.override (
-              args:
-              builtins.intersectAttrs args {
-                inherit (tc) go buildGoModule;
-                buildGoLatestModule = tc.buildGoModule;
-                "buildGo${major}Module" = tc.buildGoModule;
-              }
-            );
-        in
-        prev.lib.genAttrs [ "gopls" "gotools" "gofumpt" "golangci-lint" ] (n: withGo prev.${n});
+      inherit (inputs) nixpkgs flake-utils kranix;
+      kn = kranix.lib;
+      callApp = pkgs: kn.callGoApp pkgs inputs.go ./package.nix { };
+      common = pkgs: {
+        inherit pkgs;
+        root = ./.;
+        pname = "tasmota-exporter";
+        vendorHash = "sha256-Wx3ZE8E2SsAtIQxTRFnfDJ4NFmEaBAEfgLfl6biUuJA=";
+        goSource = inputs.go;
+        package = callApp pkgs;
+      };
     in
     {
       overlays.default = final: _: {
-        tasmota-exporter = (goToolchain final).buildGoModule {
-          pname = "tasmota-exporter";
-          version = tasmota-exporterVersion;
-          src = final.nix-gitignore.gitignoreSource [ ] ./.;
-
-          subPackages = [ "cmd/tasmota-exporter" ];
-
-          inherit vendorHash;
-        };
+        tasmota-exporter = callApp final;
       };
     }
     # eachDefaultSystem still lists x86_64-darwin, which nixpkgs 26.11 dropped:
@@ -64,50 +42,38 @@
     // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
-        pkgs = import nixpkgs {
-          overlays = [
-            self.overlays.default
-            devTools
-          ];
-          inherit system;
-        };
-        inherit (goToolchain pkgs) go;
-        fc = flake-checks.lib;
-        common = {
-          inherit pkgs;
-          root = ./.;
-          pname = "tasmota-exporter";
-          version = tasmota-exporterVersion;
-          inherit vendorHash;
-          goPkg = go;
-        };
+        pkgs = nixpkgs.legacyPackages.${system};
+        c = common pkgs;
+        tasmota-exporter = c.package;
       in
       {
         # `nix develop`
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            git
-            go
-            gopls
-            gofumpt
-            golangci-lint
-            prek
-            entr
-          ];
+          buildInputs =
+            (with kn.goDevTools c; [
+              go
+              gopls
+              gofumpt
+              golangci-lint
+            ])
+            ++ (with pkgs; [
+              git
+              prek
+              entr
+            ]);
         };
 
-        formatter = fc.formatter common;
+        formatter = kn.formatter c;
 
         # `nix flake check`
         checks = {
-          build = fc.goBuild common;
-          gotest = fc.goTest common;
-          golangci-lint = fc.goLint common;
-          formatting = fc.goFormat common;
+          build = tasmota-exporter;
+          golangci-lint = kn.goLint c;
+          formatting = kn.goFormat c;
         };
 
         # `nix build`
-        packages = with pkgs; {
+        packages = {
           inherit tasmota-exporter;
           default = tasmota-exporter;
         };
@@ -116,7 +82,7 @@
         apps =
           let
             # mkApp drops meta, and `nix flake check` warns on apps without it.
-            app = flake-utils.lib.mkApp { drv = pkgs.tasmota-exporter; } // {
+            app = flake-utils.lib.mkApp { drv = tasmota-exporter; } // {
               meta.description = "Run the Tasmota Prometheus exporter";
             };
           in
@@ -147,7 +113,8 @@
                 description = ''
                   tasmota-exporter package to use
                 '';
-                default = pkgs.tasmota-exporter;
+                default = callApp pkgs;
+                defaultText = literalExpression "tasmota-exporter built with this flake's Go";
               };
 
               listenAddr = mkOption {
